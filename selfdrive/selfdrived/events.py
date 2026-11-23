@@ -1029,11 +1029,12 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
 
   EventName.leadDeparture: {
+    # Leave a gap between reminders so soundd can replay the chime.
     ET.PERMANENT: Alert(
       "前車已駛離",
       "",
       AlertStatus.normal, AlertSize.small,
-      Priority.MID, VisualAlert.none, AudibleAlert.prompt, 3.),
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, 1.),
   },
 }
 
