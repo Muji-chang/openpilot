@@ -10,7 +10,7 @@ from openpilot.common.realtime import DT_MDL
 
 LEAD_DEPART_DIST_THRESHOLD = 1.0
 LEAD_DEPART_TRIGGER_TIME = 0.3
-LEAD_DEPART_REPEAT_TIME = 2.0
+LEAD_DEPART_FOLLOWUP_TIME = 2.0
 LEAD_DEPART_ARM_TIME = 1.0
 LEAD_DEPART_MAX_DISTANCE = 8.0
 STOPPED_CONFIRMATION_TIME = 2.0
@@ -21,6 +21,7 @@ class LeadDepartureState:
   INACTIVE = 0
   ARMED = 1
   ALERTING = 2
+  CONSUMED = 3
 
 
 class LeadDepartureAlert:
@@ -77,6 +78,9 @@ class LeadDepartureAlert:
       self.last_allowed = True
       return False
 
+    if self.state == LeadDepartureState.CONSUMED:
+      return False
+
     self.last_lead_distance = min(self.last_lead_distance, lead.dRel)
     if lead.dRel - self.last_lead_distance > LEAD_DEPART_DIST_THRESHOLD:
       self.trigger_timer += 1
@@ -84,9 +88,9 @@ class LeadDepartureAlert:
       self.trigger_timer = 0
       self.state = LeadDepartureState.ARMED
 
-    trigger_time = LEAD_DEPART_REPEAT_TIME if self.state == LeadDepartureState.ALERTING else LEAD_DEPART_TRIGGER_TIME
+    trigger_time = LEAD_DEPART_FOLLOWUP_TIME if self.state == LeadDepartureState.ALERTING else LEAD_DEPART_TRIGGER_TIME
     if self.trigger_timer * DT_MDL >= trigger_time:
-      self.state = LeadDepartureState.ALERTING
+      self.state = LeadDepartureState.CONSUMED if self.state == LeadDepartureState.ALERTING else LeadDepartureState.ALERTING
       self.trigger_timer = 0
       return True
     return False

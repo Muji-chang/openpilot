@@ -591,8 +591,8 @@ msgid "Lead Departure Alert"
 msgstr "前車駛離提醒"
 
 #: dragonpilot/settings/min-feat.ui.lead-depart-alert.py
-msgid "Play a chime when the lead vehicle drives away. Repeat every 2 seconds while your vehicle remains stopped."
-msgstr "車輛停在 D 檔且未啟用 openpilot 時，前車駛離會先發出提示音；若仍未起步，每隔 2 秒再次提醒，起步後停止。"
+msgid "Play a chime when the lead vehicle drives away. Remind once more after 2 seconds if your vehicle remains stopped."
+msgstr "車輛停在 D 檔且未啟用 openpilot 時，前車駛離會先發出提示音；2 秒後若仍未起步，只會再提醒一次。"
 
 #: dragonpilot/settings/min-feat.lon.ocm.py
 msgid "Overtaking Coasting Mode (OCM)"

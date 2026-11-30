@@ -11,7 +11,7 @@ from dragonpilot.selfdrive.controls.lib.lead_departure_alert import (
 )
 
 TRIGGER_FRAMES = round(0.3 / DT_MDL)
-REPEAT_FRAMES = round(2.0 / DT_MDL)
+FOLLOWUP_FRAMES = round(2.0 / DT_MDL)
 
 
 class FakeParams:
@@ -49,7 +49,7 @@ def arm_alert(alert):
   assert alert.state == LeadDepartureState.ARMED
 
 
-def test_lead_departure_keeps_first_chime_and_repeats_every_two_seconds():
+def test_lead_departure_keeps_first_chime_and_follows_up_only_once():
   alert = LeadDepartureAlert(FakeParams())
   arm_alert(alert)
 
@@ -57,10 +57,22 @@ def test_lead_departure_keeps_first_chime_and_repeats_every_two_seconds():
   assert alert.state == LeadDepartureState.ARMED
   assert update(alert, lead_distance=6.1)
   assert alert.state == LeadDepartureState.ALERTING
-  for _ in range(5):
-    assert not update(alert, count=REPEAT_FRAMES - 1, lead_distance=12.0)
-    assert update(alert, lead_distance=12.0)
+  assert not update(alert, count=FOLLOWUP_FRAMES - 1, lead_distance=12.0)
+  assert update(alert, lead_distance=12.0)
+  assert alert.state == LeadDepartureState.CONSUMED
+  assert not update(alert, count=FOLLOWUP_FRAMES * 10, lead_distance=12.0)
   assert alert.trigger_timer == 0
+
+
+def test_lead_departure_does_not_rearm_after_followup_while_stopped():
+  alert = LeadDepartureAlert(FakeParams())
+  arm_alert(alert)
+  assert update(alert, count=TRIGGER_FRAMES, lead_distance=6.1)
+  assert update(alert, count=FOLLOWUP_FRAMES, lead_distance=6.1)
+
+  assert not update(alert, count=TRIGGER_FRAMES, lead_distance=5.5)
+  assert not update(alert, count=FOLLOWUP_FRAMES * 2, lead_distance=7.0)
+  assert alert.state == LeadDepartureState.CONSUMED
 
 
 @pytest.mark.parametrize("cancellation", [
@@ -74,7 +86,7 @@ def test_lead_departure_keeps_first_chime_and_repeats_every_two_seconds():
   {"lead_status": False},
   {"lead_distance": 0.0},
 ])
-@pytest.mark.parametrize("frames", [TRIGGER_FRAMES - 1, TRIGGER_FRAMES + REPEAT_FRAMES - 1])
+@pytest.mark.parametrize("frames", [TRIGGER_FRAMES - 1, TRIGGER_FRAMES + FOLLOWUP_FRAMES - 1, TRIGGER_FRAMES + FOLLOWUP_FRAMES])
 def test_lead_departure_cancels_pending_and_active_alerts(cancellation, frames):
   alert = LeadDepartureAlert(FakeParams())
   arm_alert(alert)
@@ -112,10 +124,10 @@ def test_lead_departure_does_not_repeat_after_starting_to_follow():
   alert = LeadDepartureAlert(FakeParams())
   arm_alert(alert)
   assert update(alert, count=TRIGGER_FRAMES, lead_distance=6.1)
-  assert not update(alert, count=REPEAT_FRAMES - 1, lead_distance=7.0)
+  assert not update(alert, count=FOLLOWUP_FRAMES - 1, lead_distance=7.0)
 
   assert not update(alert, moving=True, lead_distance=7.0)
-  assert not update(alert, count=REPEAT_FRAMES * 2, moving=True, lead_distance=10.0)
+  assert not update(alert, count=FOLLOWUP_FRAMES * 2, moving=True, lead_distance=10.0)
   assert alert.state == LeadDepartureState.INACTIVE
 
 
@@ -123,10 +135,14 @@ def test_lead_departure_can_alert_at_next_stop():
   alert = LeadDepartureAlert(FakeParams())
   arm_alert(alert)
   assert update(alert, count=TRIGGER_FRAMES, lead_distance=6.1)
+  assert update(alert, count=FOLLOWUP_FRAMES, lead_distance=6.1)
+  assert not update(alert, count=FOLLOWUP_FRAMES * 2, lead_distance=6.1)
 
   assert not update(alert, moving=True)
   arm_alert(alert)
   assert not update(alert, count=TRIGGER_FRAMES - 1, lead_distance=6.1)
+  assert update(alert, lead_distance=6.1)
+  assert not update(alert, count=FOLLOWUP_FRAMES - 1, lead_distance=6.1)
   assert update(alert, lead_distance=6.1)
 
 
