@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from cereal import log
 from openpilot.common.realtime import DT_DMON
@@ -61,6 +62,78 @@ class TestMonitoring:
       alert_lvls.append(DM.alert_level)
     assert len(alert_lvls) == len(msgs), f"got {len(alert_lvls)} for {len(msgs)} driverState input msgs"
     return alert_lvls, DM
+
+  def test_sleep_warning_while_disengaged(self):
+    dm = DriverMonitoring()
+    sleep = make_msg(True)
+    sleep.leftDriverData.sleepProb = .9
+    warnings = []
+    for i in range(int(200 / DT_DMON)):
+      dm._update_states(sleep, [0, 0, 0], 20., False, False)
+      dm._update_events(False, False, False, False)
+      if dm.always_on_sleep_filter.warning:
+        state = dm.get_state_packet().driverMonitoringState
+        assert state.visionPolicyState.alwaysOnSleep.warning
+        assert state.visionPolicyState.distractedTypes.sleep
+        assert state.alertLevel == log.DriverMonitoringState.AlertLevel.none
+        assert not state.lockout and not state.alwaysOnLockout
+        warnings.append(i * DT_DMON)
+    assert warnings == [10., 70., 130.]
+
+  @pytest.mark.parametrize("field,value", [
+    ("sleepProb", .5), ("phoneProb", .2), ("faceProb", 0.), ("faceOrientation", []),
+    ("faceOrientationStd", [1., 1., 1.]), ("faceOrientation", [0., .3, 0.]),
+  ])
+  def test_sleep_requires_continuous_detection(self, field, value):
+    dm = DriverMonitoring()
+    sleep = make_msg(True)
+    sleep.leftDriverData.sleepProb = .9
+    interrupted = make_msg(True)
+    interrupted.leftDriverData.sleepProb = .9
+    setattr(interrupted.leftDriverData, field, value)
+    for msg in [sleep] * 200 + [interrupted] + [sleep] * 200:
+      dm._update_states(msg, [0, 0, 0], 20., False, False)
+      dm._update_events(False, False, False, False)
+      assert not dm.always_on_sleep_filter.warning
+    dm._update_states(sleep, [0, 0, 0], 20., False, False)
+    dm._update_events(False, False, False, False)
+    assert dm.always_on_sleep_filter.warning
+
+  def test_sleep_toggle_and_normal_monitoring(self):
+    sleep = make_msg(True)
+    sleep.leftDriverData.sleepProb = .9
+    for enabled, msg, expected in [(True, sleep, 3), (False, sleep, 0), (False, msg_DISTRACTED, 3)]:
+      dm = DriverMonitoring(sleep_detection=enabled)
+      for _ in range(int(DISTRACTED_SECONDS_TO_RED / DT_DMON)):
+        dm._update_states(msg, [0, 0, 0], 20., True, False)
+        dm._update_events(False, True, False, False)
+      assert dm.alert_level == expected
+      assert not dm.always_on_sleep_filter.warning_count
+
+  def test_sleep_resets_on_control_or_gear_change(self):
+    dm = DriverMonitoring()
+    sleep = make_msg(True)
+    sleep.leftDriverData.sleepProb = .9
+    for _ in range(200):
+      dm._update_states(sleep, [0, 0, 0], 20., False, False)
+    dm._update_states(sleep, [0, 0, 0], 20., True, False)
+    assert dm.always_on_sleep_filter.frames == 1
+    dm._update_states(sleep, [0, 0, 0], 20., True, False, wrong_gear=True)
+    assert dm.always_on_sleep_filter.frames == 0
+    dm._update_states(sleep, [0, 0, 0], 2., True, False)
+    assert dm.always_on_sleep_filter.frames == 0
+
+  def test_missing_driver_message_clears_sleep_only(self):
+    sleep = make_msg(True)
+    sleep.leftDriverData.sleepProb = .9
+    dm = DriverMonitoring()
+    for msg, distracted in [(sleep, False), (msg_DISTRACTED, True)]:
+      dm._update_states(msg, [0, 0, 0], 20., True, False)
+      assert dm.driver_distracted
+      dm.reset_sleep()
+      assert dm.always_on_sleep_filter.frames == 0
+      assert not dm.distracted_types['sleep']
+      assert dm.driver_distracted == distracted
 
 
   # engaged, driver is attentive all the time

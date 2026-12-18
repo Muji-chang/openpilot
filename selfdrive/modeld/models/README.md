@@ -1,6 +1,23 @@
 ## Neural networks in openpilot
 To view the architecture of the ONNX networks, you can use [netron](https://netron.app/)
 
+## mujitest models on comma 3X
+
+The standard build uses [CD210](https://github.com/commaai/openpilot/commit/5b6436a90cf6902b8aaa71c2b6f3d7164d8ae391)
+for driving and [Super Leicht 2](https://github.com/commaai/openpilot/commit/f14f4ca60869cbef5cc3717e0055738917f0d6e9)
+for driver monitoring. The optional USB GPU uses a separate pair of driving models.
+
+| File | SHA-256 |
+| --- | --- |
+| `driving_vision.onnx` | `ee29ee5bce84d1ce23e9ff381280de9b4e4d96d2934cd751740354884e112c66` |
+| `driving_policy.onnx` | `78477124cbf3ffe30fa951ebada8410b43c4242c6054584d656f1d329b067e15` |
+| `dmonitoring_model.onnx` | `107163fb8f7846310db4e4b1a2354dd9cd19ef707647463225c8049c3b5c2af0` |
+
+Super Leicht 2 takes a 1440 × 960 uint8 image and three calibration angles.
+Its 553 outputs include sleep logits for both front seats. Use the ONNX metadata
+and [dmonitoringmodeld](../dmonitoringmodeld.py) for current field offsets.
+The format descriptions below refer to earlier models.
+
 ## Driving Model (vision model + temporal policy model)
 ### Vision inputs (Full size: 799906 x float32)
 * **image stream**

@@ -12,7 +12,8 @@ def dmonitoringd_thread():
   pm = messaging.PubMaster(['driverMonitoringState'])
   sm = messaging.SubMaster(['driverStateV2', 'liveCalibration', 'carState', 'selfdriveState', 'modelV2'], poll='driverStateV2')
 
-  DM = DriverMonitoring(rhd_saved=params.get_bool("IsRhdDetected"), always_on=params.get_bool("AlwaysOnDM"))
+  DM = DriverMonitoring(rhd_saved=params.get_bool("IsRhdDetected"), always_on=params.get_bool("AlwaysOnDM"),
+                        sleep_detection=params.get_bool("dp_ui_sleep_detection"))
   demo_mode=False
 
   # 20Hz <- dmonitoringmodeld
@@ -20,6 +21,7 @@ def dmonitoringd_thread():
     sm.update()
     if not sm.updated['driverStateV2']:
       # iterate when model has new output
+      DM.reset_sleep()
       continue
 
     valid = sm.all_checks()
@@ -27,6 +29,8 @@ def dmonitoringd_thread():
       DM.run_step(sm, demo=True)
     elif valid:
       DM.run_step(sm, demo=demo_mode)
+    else:
+      DM.reset_sleep()
 
     # publish
     dat = DM.get_state_packet(valid=valid)
@@ -35,6 +39,7 @@ def dmonitoringd_thread():
     # load live always-on toggle
     if sm['driverStateV2'].frameId % 40 == 1:
       DM.always_on = params.get_bool("AlwaysOnDM")
+      DM.sleep_detection = params.get_bool("dp_ui_sleep_detection")
       demo_mode = params.get_bool("IsDriverViewEnabled")
 
     # save rhd virtual toggle every 5 mins

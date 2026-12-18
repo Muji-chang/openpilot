@@ -76,6 +76,22 @@ msgstr "同意"
 msgid "Always-On Driver Monitoring"
 msgstr "持續啟用駕駛監控"
 
+#: dragonpilot/settings/min-feat.ui.sleep-detection.py
+msgid "Sleep Detection"
+msgstr "睡意偵測"
+
+#: dragonpilot/settings/min-feat.ui.sleep-detection.py
+msgid "Use the driver camera to detect signs of sleep and warn you while driving, even when openpilot is disengaged."
+msgstr "行駛時透過車內鏡頭偵測睡意。即使未啟用 openpilot，也會在持續偵測到睡意時提醒你。"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "Sleep Detected"
+msgstr "偵測到睡意"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "Pull over safely and rest"
+msgstr "請在安全處停車休息"
+
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 msgid "Are you sure you want to power off?"
 msgstr "確定要關機嗎？"

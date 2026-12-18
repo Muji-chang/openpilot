@@ -167,4 +167,5 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"dp_ui_lead", {PERSISTENT, INT, "0"}},
     {"dp_ui_lead_depart_alert", {PERSISTENT, BOOL, "1"}},
     {"dp_ui_rainbow", {PERSISTENT, BOOL, "0"}},
+    {"dp_ui_sleep_detection", {PERSISTENT, BOOL, "1"}},
 };
