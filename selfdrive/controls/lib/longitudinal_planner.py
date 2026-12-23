@@ -3,7 +3,6 @@ import math
 import numpy as np
 
 import cereal.messaging as messaging
-from cereal import log
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -19,14 +18,13 @@ from dragonpilot.selfdrive.controls.lib.acm import ACM
 from dragonpilot.selfdrive.controls.lib.aem import AEM
 from dragonpilot.selfdrive.controls.lib.apm import APM
 from dragonpilot.selfdrive.controls.lib.low_speed_coast import (
-  LEAD_LOSS_COAST_TIME, MIN_COAST_SPEED, RELAXED_FOLLOW_HEADWAY,
-  RelaxedCruiseRecovery, coast_allowed, get_comfort_leads, get_follow_coast_profile,
+  COMFORT_FOLLOW_HEADWAY, MIN_COAST_SPEED, ComfortCruiseRecovery, coast_allowed,
+  get_comfort_leads, get_comfort_profile, get_follow_coast_profile, smooth_mpc_weights,
 )
 from dragonpilot.selfdrive.controls.lib.ocm import COAST_DEADBAND, OCM, limit_accel_for_early_coast
 
 A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
-RELAXED_FOLLOW_ACCEL_FACTOR = 0.8
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 ALLOW_THROTTLE_THRESHOLD = 0.4
 MIN_ALLOW_THROTTLE_SPEED = 2.5
@@ -42,6 +40,7 @@ class DPFlags:
   OCM = 2 ** 3
   EARLY_COAST = 2 ** 4
   LOW_SPEED_COAST = 2 ** 5
+  COMFORT_FOLLOW = 2 ** 6
 
 
 def get_max_accel(v_ego):
@@ -85,7 +84,7 @@ class LongitudinalPlanner:
     self.aem = AEM()
     self.apm = APM()
     self.ocm = OCM()
-    self.cruise_recovery = RelaxedCruiseRecovery(dt)
+    self.cruise_recovery = ComfortCruiseRecovery(dt)
 
   @staticmethod
   def parse_model(model_msg):
@@ -168,33 +167,34 @@ class LongitudinalPlanner:
       self.aem.update_states(model_msg=model_v2, radar_msg=radar, v_ego=v_ego)
       mode = self.aem.get_mode(mode)
 
-    relaxed = personality == log.LongitudinalPersonality.relaxed
+    comfort = get_comfort_profile(personality) if dp_flags & DPFlags.COMFORT_FOLLOW else None
     coast_enabled = bool(dp_flags & (DPFlags.OCM | DPFlags.EARLY_COAST | DPFlags.LOW_SPEED_COAST))
-    can_adjust = ((relaxed or coast_enabled) and self.CP.openpilotLongitudinalControl and cc.longActive and not reset_state and
+    can_adjust = ((comfort is not None or coast_enabled) and self.CP.openpilotLongitudinalControl and cc.longActive and not reset_state and
                   not cs.gasPressed and not cs.brakePressed and not force_slow_decel and
                   sm.all_checks(['carState', 'carControl', 'radarState', 'modelV2']))
     can_follow = (can_adjust and sm['selfdriveState'].active and mode == 'acc' and long_control_state == LongCtrlState.pid and
                   MIN_COAST_SPEED <= v_ego <= v_cruise and self.allow_throttle and not self.fcw and not cs.standstill and
                   not cs.regenBraking and not model_v2.action.shouldStop and sm.all_checks(['controlsState', 'selfdriveState']))
     leads = get_comfort_leads(v_ego, radar, personality) if can_follow else []
-    smooth_follow = relaxed and any(lead.dRel <= STOP_DISTANCE + RELAXED_FOLLOW_HEADWAY * v_ego for lead in leads)
+    following = any(lead.dRel <= STOP_DISTANCE + COMFORT_FOLLOW_HEADWAY * v_ego for lead in leads)
     has_lead = radar.leadOne.status or radar.leadTwo.status
     low_speed = bool(dp_flags & DPFlags.LOW_SPEED_COAST)
     early = bool(dp_flags & DPFlags.EARLY_COAST)
     # An ineligible lead (e.g. a cut-in) must never be mistaken for a clear road.
+    can_recover = can_follow and (not has_lead or bool(leads)) and (following or v_cruise - v_ego > COAST_DEADBAND)
     coast_on_loss = self.cruise_recovery.update(
-      allowed=relaxed and can_follow and (not has_lead or bool(leads)) and (smooth_follow or v_cruise - v_ego > COAST_DEADBAND),
-      following=smooth_follow, has_lead=has_lead,
+      comfort if can_recover else None, following=following, has_lead=has_lead,
       can_coast=coast_allowed(v_ego, accel_coast, low_speed=low_speed, early=early),
     )
-    smooth_accel = smooth_follow or self.cruise_recovery.active
+    profile = comfort if following or self.cruise_recovery.active else None
     cruise_coast = None
     if leads and coast_enabled:
-      cruise_coast = get_follow_coast_profile(v_ego, v_cruise, accel_coast, leads, personality, low_speed=low_speed, early=early)
+      cruise_coast = get_follow_coast_profile(v_ego, v_cruise, accel_coast, leads, personality,
+                                              low_speed=low_speed, early=early, comfort=comfort)
 
     # Keep the solver from planning a surge behind the temporary throttle limit.
-    mpc_cruise = v_ego + accel_coast * LEAD_LOSS_COAST_TIME if coast_on_loss else v_cruise
-    self.mpc.set_weights(prev_accel_constraint, personality=personality, smooth_follow=smooth_accel)
+    mpc_cruise = v_ego + accel_coast * profile.coast_time if coast_on_loss and profile is not None else v_cruise
+    self.mpc.set_weights(prev_accel_constraint, personality=personality, smooth_follow=smooth_mpc_weights(profile, v_ego, leads))
     self.mpc.set_cur_state(self.v_desired_filter.x, self.a_desired)
     self.mpc.update(radar, mpc_cruise, personality=personality, cruise_coast=cruise_coast)
 
@@ -225,10 +225,10 @@ class LongitudinalPlanner:
 
     if self.fcw or output_should_stop_mpc:
       self.cruise_recovery.reset()
-      smooth_accel = False
-    if smooth_accel:
-      # Taper from the relaxed ceiling as we approach the set speed.
-      accel_clip[1] = min(accel_clip[1], cruise_accel_max * RELAXED_FOLLOW_ACCEL_FACTOR)
+      profile = None
+    if profile is not None:
+      # Taper from the selected gap's ceiling as we approach the set speed.
+      accel_clip[1] = min(accel_clip[1], cruise_accel_max * profile.accel_factor)
 
     if dp_flags & (DPFlags.OCM | DPFlags.EARLY_COAST):
       can_coast = can_adjust and not self.fcw and not output_should_stop_mpc
@@ -253,7 +253,7 @@ class LongitudinalPlanner:
       output_a_target = output_a_target_mpc
       self.output_should_stop = output_should_stop_mpc
 
-    if smooth_accel:
+    if profile is not None:
       # A stronger deceleration from the planner always takes priority.
       output_a_target = min(output_a_target, self.cruise_recovery.accel_limit(self.output_a_target, coast_on_loss))
 

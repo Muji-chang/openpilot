@@ -76,6 +76,14 @@ msgstr "同意"
 msgid "Always-On Driver Monitoring"
 msgstr "持續啟用駕駛監控"
 
+#: dragonpilot/settings/min-feat.lon.comfort-follow.py
+msgid "Comfort Following"
+msgstr "舒適跟車模式"
+
+#: dragonpilot/settings/min-feat.lon.comfort-follow.py
+msgid "Smooth speed changes while following. Longer gaps give gentler acceleration and longer coasting when the lead leaves."
+msgstr "讓跟車時的加減速更平緩。車距設定越遠，加速越柔和，前車離開後的滑行時間也越長。"
+
 #: dragonpilot/settings/min-feat.ui.sleep-detection.py
 msgid "Sleep Detection"
 msgstr "睡意偵測"

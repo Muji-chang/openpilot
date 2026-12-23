@@ -65,9 +65,9 @@ def get_jerk_factor(personality=log.LongitudinalPersonality.standard, *, smooth_
   if personality==log.LongitudinalPersonality.relaxed:
     return 1.4 if smooth_follow else 1.0
   elif personality==log.LongitudinalPersonality.standard:
-    return 1.0
+    return 1.2 if smooth_follow else 1.0
   elif personality==log.LongitudinalPersonality.aggressive:
-    return 0.5
+    return 0.7 if smooth_follow else 0.5
   else:
     raise NotImplementedError("Longitudinal personality not supported")
 

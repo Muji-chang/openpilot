@@ -4,7 +4,13 @@ from openpilot.selfdrive.controls.lib import longitudinal_planner as planner
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib import long_mpc
 
 Personality = log.LongitudinalPersonality
-FLAGS = planner.DPFlags.EARLY_COAST | planner.DPFlags.LOW_SPEED_COAST
+COAST_FLAGS = planner.DPFlags.EARLY_COAST | planner.DPFlags.LOW_SPEED_COAST
+FLAGS = COAST_FLAGS | planner.DPFlags.COMFORT_FOLLOW
+GAPS = [
+  (Personality.aggressive, 1.25, .90, .7, .5),
+  (Personality.standard, 1.45, .85, .6, .8),
+  (Personality.relaxed, 1.75, .80, .5, 1.),
+]
 
 
 class PlannerInputs(dict):
@@ -32,41 +38,46 @@ def follow(mocker):
   return plan, sm
 
 
-def test_relaxed_anticipates_a_slowing_lead(follow):
+@pytest.mark.parametrize('personality', [p[0] for p in GAPS])
+def test_comfort_anticipates_a_slowing_lead(follow, personality):
   plan, sm = follow
+  sm['selfdriveState'].personality = personality
   for _ in range(6):
     plan.update(sm, FLAGS)
   assert plan.mpc._coast_follow_time >= long_mpc.COAST_CONFIRM_TIME
   coast_obstacles = plan.mpc.params[:, 2].copy()
-  plan.update(sm, planner.DPFlags.LOW_SPEED_COAST)
+  plan.update(sm, planner.DPFlags.LOW_SPEED_COAST | planner.DPFlags.COMFORT_FOLLOW)
   assert plan.mpc._coast_follow_time == 0.
   assert (coast_obstacles <= plan.mpc.params[:, 2]).all()
   assert (coast_obstacles < plan.mpc.params[:, 2]).any()
 
 
-@pytest.mark.parametrize('personality', [Personality.standard, Personality.aggressive])
-def test_only_relaxed_extends_coasting_above_50(follow, personality):
+@pytest.mark.parametrize('personality', [p[0] for p in GAPS])
+def test_comfort_off_preserves_original_low_speed_coasting(follow, personality):
   plan, sm = follow
   sm['selfdriveState'].personality = personality
   sm['radarState'].leadOne.vLead = 19.
-  plan.update(sm, FLAGS)
+  plan.update(sm, COAST_FLAGS)
   assert plan.mpc._coast_follow_time == 0.
   sm['carState'].vEgo = 10.
   sm['radarState'].leadOne.vLead = 9.
   sm['radarState'].leadOne.dRel = 32.
-  plan.update(sm, FLAGS)
+  plan.update(sm, COAST_FLAGS)
   assert plan.mpc._coast_follow_time > 0.
 
 
-def test_only_positive_ramp_is_limited(follow, mocker):
+@pytest.mark.parametrize('personality,headway,cap,rise', [p[:4] for p in GAPS])
+def test_only_positive_ramp_is_limited(follow, mocker, personality, headway, cap, rise):
   plan, sm = follow
+  sm['selfdriveState'].personality = personality
   sm['radarState'].leadOne.aLeadK = 0.
   target = mocker.patch.object(planner, 'get_accel_from_plan', return_value=(1.5, False))
   plan.update(sm, FLAGS)
-  assert plan.output_a_target == pytest.approx(.5 * plan.dt)
+  assert plan.output_a_target == pytest.approx(rise * plan.dt)
+  assert (plan.mpc.params[:, 4] == headway).all()
   for _ in range(45):
     plan.update(sm, FLAGS)
-  assert plan.output_a_target == pytest.approx(.8 * planner.get_max_accel(20.))
+  assert plan.output_a_target == pytest.approx(cap * planner.get_max_accel(20.))
   target.return_value = (-1.5, False)
   plan.update(sm, FLAGS)
   assert plan.output_a_target == -1.5
@@ -97,8 +108,9 @@ def test_exit_comfort(follow, mocker, service, field, value):
 
 
 @pytest.fixture
-def steady_follow(follow, mocker):
+def steady_follow(follow, mocker, request):
   plan, sm = follow
+  sm['selfdriveState'].personality = getattr(request, 'param', Personality.relaxed)
   sm['radarState'].leadOne.aLeadK = 0.
   target = mocker.patch.object(planner, 'get_accel_from_plan', return_value=(0., False))
   for _ in range(round(.25 / plan.dt)):
@@ -107,22 +119,24 @@ def steady_follow(follow, mocker):
   return plan, sm, target
 
 
-def test_loss_coasts_for_one_second_then_recovers(steady_follow, mocker):
+@pytest.mark.parametrize('steady_follow,headway,cap,rise,coast_time', GAPS, indirect=['steady_follow'])
+def test_loss_coasts_then_recovers_by_gap(steady_follow, mocker, headway, cap, rise, coast_time):
   plan, sm, target = steady_follow
   sm['radarState'].leadOne.status = False
   mpc = mocker.spy(plan.mpc, 'update')
-  for _ in range(round(1. / plan.dt)):
+  for _ in range(round(coast_time / plan.dt)):
     plan.update(sm, FLAGS)
-    assert mpc.call_args.args[1] < sm['carState'].vEgo
+    assert mpc.call_args.args[1] == pytest.approx(20. - .3 * coast_time)
+    assert (plan.mpc.params[:, 4] == headway).all()
     assert plan.output_a_target == 0.
   for i in range(1, 45):
     plan.update(sm, FLAGS)
     assert mpc.call_args.args[1] == pytest.approx(100. / 3.6)
-    assert plan.output_a_target == pytest.approx(min(i * .5 * plan.dt, .8 * planner.get_max_accel(20.)))
+    assert plan.output_a_target == pytest.approx(min(i * rise * plan.dt, cap * planner.get_max_accel(20.)))
   sm['carState'].vCruise = 81.
   for _ in range(12):
     plan.update(sm, FLAGS)
-  assert plan.output_a_target == pytest.approx(.8 * planner.get_max_accel(20.) * .5)
+  assert plan.output_a_target == pytest.approx(cap * planner.get_max_accel(20.) * .5)
   target.return_value = (-2., True)
   plan.update(sm, FLAGS)
   assert plan.output_a_target == -2. and plan.output_should_stop
@@ -138,6 +152,7 @@ def test_opening_gap_keeps_gentle_ramp_without_pause(steady_follow):
     assert plan.output_a_target == pytest.approx(min(i * .5 * plan.dt, .8 * planner.get_max_accel(20.)))
 
 
+@pytest.mark.parametrize('steady_follow', [p[0] for p in GAPS], indirect=True)
 @pytest.mark.parametrize('which', ['leadOne', 'leadTwo'])
 def test_lead_during_pause_replans_immediately(steady_follow, mocker, which):
   plan, sm, target = steady_follow
@@ -186,21 +201,22 @@ def test_loss_obeys_coasting_toggles(steady_follow, speed, flags, expected):
   plan, sm, _ = steady_follow
   sm['carState'].vEgo = speed
   sm['radarState'].leadOne.status = False
-  plan.update(sm, flags)
+  plan.update(sm, flags | planner.DPFlags.COMFORT_FOLLOW)
   assert (plan.output_a_target == 0.) == expected
 
 
-@pytest.mark.parametrize('personality', [Personality.standard, Personality.aggressive, Personality.relaxed])
-def test_no_pause_in_free_cruise_or_other_personalities(follow, mocker, personality):
+@pytest.mark.parametrize('personality', [p[0] for p in GAPS])
+@pytest.mark.parametrize('flags', [FLAGS, COAST_FLAGS])
+def test_no_pause_in_free_cruise_or_when_disabled(follow, mocker, personality, flags):
   plan, sm = follow
   sm['selfdriveState'].personality = personality
-  sm['radarState'].leadOne.status = personality != Personality.relaxed
+  sm['radarState'].leadOne.status = flags == COAST_FLAGS
   # Let the original acceleration ceiling settle from its startup value.
   for _ in range(40):
-    plan.update(sm, FLAGS)
+    plan.update(sm, flags)
   sm['radarState'].leadOne.status = False
   mocker.patch.object(planner, 'get_accel_from_plan', return_value=(1.5, False))
-  plan.update(sm, FLAGS)
+  plan.update(sm, flags)
   assert plan.output_a_target == pytest.approx(planner.get_max_accel(20.))
 
 
@@ -264,3 +280,67 @@ def test_early_coast_release_respects_positive_rise(steady_follow):
   plan.output_a_target = -.001
   plan.update(sm, FLAGS)
   assert plan.output_a_target == pytest.approx(-.001 + .5 * plan.dt)
+
+
+@pytest.mark.parametrize('steady_follow', [p[0] for p in GAPS], indirect=True)
+def test_switch_off_and_on_does_not_resume_a_pause(steady_follow, mocker):
+  plan, sm, _ = steady_follow
+  sm['radarState'].leadOne.status = False
+  plan.update(sm, FLAGS)
+  assert plan.cruise_recovery.remaining > 0
+  weights = mocker.spy(plan.mpc, 'set_weights')
+  for flags in (COAST_FLAGS, FLAGS):
+    plan.update(sm, flags)
+    assert not plan.cruise_recovery.active and plan.cruise_recovery.remaining == 0
+    assert not weights.call_args.kwargs['smooth_follow']
+    assert plan.output_a_target > 0.
+
+
+@pytest.mark.parametrize('personality,normal,smooth', [
+  (Personality.aggressive, .5, .7), (Personality.standard, 1., 1.2), (Personality.relaxed, 1., 1.4),
+])
+def test_shorter_gaps_keep_braking_response(follow, mocker, personality, normal, smooth):
+  plan, sm = follow
+  sm['selfdriveState'].personality = personality
+  lead = sm['radarState'].leadOne
+  lead.dRel = 6. + 20. * long_mpc.get_T_FOLLOW(personality)
+  lead.aLeadK = 0.
+  weights = mocker.spy(plan.mpc, 'set_weights')
+  plan.update(sm, FLAGS)
+  assert weights.call_args.kwargs['smooth_follow']
+  assert long_mpc.get_jerk_factor(personality, smooth_follow=True) == smooth
+  lead.aLeadK = -.3
+  plan.update(sm, FLAGS)
+  assert weights.call_args.kwargs['smooth_follow'] == (personality == Personality.relaxed)
+  plan.update(sm, COAST_FLAGS)
+  assert not weights.call_args.kwargs['smooth_follow']
+  assert long_mpc.get_jerk_factor(personality) == normal
+
+
+@pytest.mark.parametrize('personality,seconds', [(p[0], p[4]) for p in GAPS])
+def test_loss_from_positive_acceleration_releases_within_pause(follow, mocker, personality, seconds):
+  plan, sm = follow
+  sm['selfdriveState'].personality = personality
+  sm['radarState'].leadOne.aLeadK = 0.
+  mocker.patch.object(planner, 'get_accel_from_plan', return_value=(1.5, False))
+  for _ in range(40):
+    plan.update(sm, FLAGS)
+  assert plan.output_a_target > .7
+  sm['radarState'].leadOne.status = False
+  for _ in range(round(seconds / plan.dt)):
+    prev = plan.output_a_target
+    plan.update(sm, FLAGS)
+    assert 0. <= plan.output_a_target <= prev
+  assert plan.output_a_target == 0.
+
+
+def test_apm_uses_the_effective_personality(follow, mocker):
+  plan, sm = follow
+  sm['carState'].vEgo = 10.
+  lead = sm['radarState'].leadOne
+  lead.dRel, lead.vLead, lead.aLeadK = 25., 10., 0.
+  mocker.patch.object(planner, 'get_accel_from_plan', return_value=(1., False))
+  plan.update(sm, FLAGS | planner.DPFlags.APM)
+  assert plan.output_a_target == pytest.approx(.7 * plan.dt)
+  assert (plan.mpc.params[:, 4] == 1.25).all()
+  assert sm['selfdriveState'].personality == Personality.relaxed

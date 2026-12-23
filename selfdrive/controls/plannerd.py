@@ -37,10 +37,14 @@ def main():
   if params.get_bool("dp_lon_low_speed_coast"):
     dp_flags |= DPFlags.LOW_SPEED_COAST
 
+  comfort_follow = None
   while True:
     sm.update()
     if sm.updated['modelV2']:
-      longitudinal_planner.update(sm, dp_flags)
+      # Refresh the independent comfort toggle once per second at 20 Hz.
+      if comfort_follow is None or sm.frame % 20 == 0:
+        comfort_follow = params.get("dp_lon_comfort_follow", return_default=True)
+      longitudinal_planner.update(sm, dp_flags | (DPFlags.COMFORT_FOLLOW if comfort_follow else 0))
       longitudinal_planner.publish(sm, pm)
 
       ldw.update(sm.frame, sm['modelV2'], sm['carState'], sm['carControl'])
